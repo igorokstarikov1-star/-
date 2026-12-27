@@ -1,0 +1,76 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: "4.3"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack project
+        run: |
+          if ls *.zip >/dev/null 2>&1; then
+            unzip -q -o *.zip -d game
+          else
+            mkdir game && cp -r project.godot export_presets.cfg assets scenes scripts tools game/
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Godot and export templates
+        run: |
+          BASE=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable
+          wget -q $BASE/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          wget -q $BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          unzip -q Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
+          sudo mv Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
+          DEST=~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          mkdir -p $DEST
+          unzip -q Godot_v${GODOT_VERSION}-stable_export_templates.tpz
+          mv templates/* $DEST/
+
+      - name: Configure Android
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "build-tools;34.0.0" "platforms;android-34" >/dev/null
+          keytool -genkeypair -keystore ~/debug.keystore -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Debug"
+          mkdir -p ~/.config/godot
+          cat > ~/.config/godot/editor_settings-4.3.tres <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Build APK
+        run: |
+          mkdir -p build
+          godot --headless --path game --import || true
+          godot --headless --path game --export-debug "Android" "$PWD/build/Geopolitics.apk"
+          test -s build/Geopolitics.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Geopolitics-APK
+          path: build/Geopolitics.apk
+
+      - name: Check game for script errors
+        run: |
+          timeout 300 godot --headless --path game res://tools/smoke.tscn 2>&1 | tee smoke.log || true
+          if grep -E "SCRIPT ERROR|Parse Error" smoke.log || ! grep -q "SMOKE OK" smoke.log; then
+            echo "У грі є помилки, дивіться лог вище"
+            exit 1
+          fi
+          
